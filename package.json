@@ -1,1 +1,1 @@
-{"name":"sanskrit-builder","version":"3.3.2","type":"module","scripts":{"start":"node src/server/server.js","test":"node tests/test.js && node tests/test_dsl_advanced.js && node tests/test_security.js && node tests/test_parity.js"},"engines":{"node":">=18.0.0"}}
+{"name":"sanskrit-builder","version":"3.4.0","type":"module","scripts":{"start":"node src/server/server.js","test":"node tests/test.js && node tests/test_dsl_advanced.js && node tests/test_security.js && node tests/test_parity.js"},"engines":{"node":">=18.0.0"}}
