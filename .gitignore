@@ -35,3 +35,9 @@ Thumbs.db
 *.log
 logs/
 README.md
+
+# Saved jobs and run files belong to the person using the builder
+jobs/
+*.pid
+canvas.json
+canvas.sanskrit

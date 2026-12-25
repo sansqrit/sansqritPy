@@ -9,7 +9,8 @@ import path             from 'path';
 import os               from 'os';
 import v8               from 'v8';
 import { fileURLToPath } from 'url';
-import { execSync, execFileSync } from 'child_process';
+import { execFileSync } from 'child_process';
+import { protect, withToken } from './guard.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT   = path.resolve(__dirname, '../../');
@@ -1014,11 +1015,10 @@ const ETL = {
         risk,
         cost,
         confidence,
-        decision: confidence >= confidenceTarget ? 'advance' : score > 0.72 ? 'review' : 'reject',
-        next_action: confidence >= confidenceTarget ? 'validate experimentally / run high-fidelity simulation' : 'collect more data or tighten constraints',
+        illustrative: 'yes: made-up numbers',
       };
     }).sort((a, b) => b.score - a.score);
-    const dataset = datasetFromRows(rows, ['candidate', 'problem', 'domain', 'method', 'objective', 'score', 'risk', 'cost', 'confidence', 'decision', 'next_action']);
+    const dataset = datasetFromRows(rows, ['candidate', 'problem', 'domain', 'method', 'objective', 'score', 'risk', 'cost', 'confidence', 'illustrative']);
     const best = dataset.rows[0] || null;
     return {
       dataset,
@@ -1029,9 +1029,10 @@ const ETL = {
         objective,
         best_candidate: best && best.candidate,
         best_score: best && best.score,
-        recommendation: best ? best.next_action : 'no candidates generated',
+        illustrative: true,
+        recommendation: 'none: illustrative output, the numbers are made up and must not be used for any decision',
       },
-      log: `Applied solver: ${problem} with ${method}; ranked ${dataset.rows.length} candidates by ${objective}`,
+      log: `ILLUSTRATIVE ONLY (made-up numbers, no science): ${problem}; ${dataset.rows.length} rows`,
     };
   },
 
@@ -1338,7 +1339,6 @@ function saveSettings(s){try{fs.writeFileSync(SETTINGS_FILE,JSON.stringify(s,nul
 // ═══════════════════════════════════════════════════════════════════════════════
 const _sse=new Set();
 function sseStart(res){
-  res.setHeader('Access-Control-Allow-Origin','*');
   res.setHeader('Content-Type','text/event-stream');
   res.setHeader('Cache-Control','no-cache');
   res.setHeader('Connection','keep-alive');
@@ -1355,9 +1355,6 @@ setInterval(()=>{
 },2000);
 
 function setHeaders(res,ct){
-  res.setHeader('Access-Control-Allow-Origin','*');
-  res.setHeader('Access-Control-Allow-Methods','GET,POST,PUT,DELETE,OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers','Content-Type');
   if(ct)res.setHeader('Content-Type',ct);
 }
 function jsonRes(res,data,status){setHeaders(res,'application/json');res.writeHead(status||200);res.end(JSON.stringify(data));}
@@ -1524,14 +1521,17 @@ const server=http.createServer(async(req,res)=>{
 
   // ── STATIC FILES ───────────────────────────────────────────────────────────
   let fp=path.join(PUBLIC,url==='/'?'index.html':url);
-  if(!fs.existsSync(fp))fp=path.join(PUBLIC,'index.html');
+  if(!fp.startsWith(PUBLIC+path.sep)||!fs.existsSync(fp))fp=path.join(PUBLIC,'index.html');
   try{
-    const data=fs.readFileSync(fp);
+    let data=fs.readFileSync(fp);
     const ext=path.extname(fp);
+    if(ext==='.html')data=withToken(data.toString('utf8'));
     setHeaders(res,MIME[ext]||'application/octet-stream');
     res.writeHead(200);res.end(data);
   }catch(e){setHeaders(res);res.writeHead(404);res.end('Not found');}
 });
+
+protect(server);
 
 // ── BOOT ──────────────────────────────────────────────────────────────────────
 await boot();
@@ -1554,10 +1554,10 @@ function startServer(port, attempt) {
     console.log(W+'  Press Ctrl+C to stop the server'+Z);
     console.log('');
     try {
-      const cmd = process.platform==='win32' ? 'start "" "'+url+'"'
-                : process.platform==='darwin' ? 'open "'+url+'"'
-                : 'xdg-open "'+url+'"';
-      execSync(cmd);
+      if (!process.env.SANSQRIT_BUILDER_NO_BROWSER) {
+        if (process.platform==='win32') execFileSync('cmd', ['/c','start','',url]);
+        else execFileSync(process.platform==='darwin' ? 'open' : 'xdg-open', [url]);
+      }
     } catch(e) {}
   });
 
@@ -1575,11 +1575,11 @@ function startServer(port, attempt) {
       let existingPID = null;
       try {
         if (process.platform === 'win32') {
-          const out = execSync('netstat -ano | findstr :'+port+' | findstr LISTENING', {encoding:'utf8'}).trim();
-          const m = out.match(/(\d+)\s*$/m);
+          const listening = execFileSync('netstat', ['-ano'], {encoding:'utf8'}).split('\n').filter(r => r.includes('LISTENING') && new RegExp(':'+Number(port)+'\\s').test(r));
+          const m = (listening[0] || '').trim().match(/(\d+)\s*$/);
           if (m) existingPID = m[1];
         } else {
-          existingPID = execSync('lsof -ti tcp:'+port, {encoding:'utf8'}).trim().split('\n')[0];
+          existingPID = execFileSync('lsof', ['-ti','tcp:'+Number(port)], {encoding:'utf8'}).trim().split('\n')[0];
         }
       } catch(ex) {}
 
@@ -1606,8 +1606,8 @@ function startServer(port, attempt) {
           console.log('');
           log('Killing PID '+existingPID+'...');
           try {
-            if (process.platform === 'win32') execSync('taskkill /PID '+existingPID+' /F', {stdio:'ignore'});
-            else execSync('kill -9 '+existingPID, {stdio:'ignore'});
+            if (process.platform === 'win32') execFileSync('taskkill', ['/PID',String(Number(existingPID)),'/F'], {stdio:'ignore'});
+            else execFileSync('kill', ['-9',String(Number(existingPID))], {stdio:'ignore'});
             ok('Killed PID '+existingPID);
           } catch(ex) {
             er('Could not kill PID '+existingPID+': '+ex.message);
@@ -1619,15 +1619,10 @@ function startServer(port, attempt) {
         }
         // Recreate server (http.createServer does not auto-retry)
         server.removeAllListeners('error');
-        server.removeAllListeners('request');
-        // Re-attach request handler
-        server.on('request', _serverRequestHandler);
         startServer(port, (attempt||0)+1);
 
       } else if (choice === '2') {
         server.removeAllListeners('error');
-        server.removeAllListeners('request');
-        server.on('request', _serverRequestHandler);
         console.log('');
         log('Trying port '+(port+1)+'...');
         startServer(port+1, 0);
@@ -1914,6 +1909,9 @@ setTimeout(() => {
 
 // ── JOBS + GITHUB ─────────────────────────────────────────────────────────────
 const JOBS_DIR=path.join(ROOT,'jobs');
+function git(args){return execFileSync('git',['-C',ROOT,...args],{encoding:'utf8',stdio:['ignore','pipe','pipe']});}
+function gitName(v){const s=String(v);if(!/^[A-Za-z0-9._\/-]{1,200}$/.test(s)||s.startsWith('-'))throw new Error('not a remote or branch name: '+s.slice(0,40));return s;}
+function gitUrl(v){const s=String(v);if(!/^(https:\/\/|ssh:\/\/git@|git@[A-Za-z0-9.-]+:)[^\s'"]+$/.test(s))throw new Error('the remote must be an https or ssh address');return s;}
 function mkJ(){if(!fs.existsSync(JOBS_DIR))fs.mkdirSync(JOBS_DIR,{recursive:true});}
 const _baseH=server.listeners('request')[0];
 server.removeAllListeners('request');
@@ -1943,11 +1941,11 @@ server.on('request',async(req,res)=>{
   if(m==='POST'&&u==='/api/jobs/autosave'){const b=await readBody(req);if(!b.name)return jsonRes(res,{ok:false},400);mkJ();const sl=b.name.replace(/[^a-zA-Z0-9_-]/g,'_'),dirs=fs.existsSync(JOBS_DIR)?fs.readdirSync(JOBS_DIR).filter(d=>d.startsWith(sl+'_')).sort():[];const dir=dirs.length?path.join(JOBS_DIR,dirs.pop()):path.join(JOBS_DIR,sl+'_'+new Date().toISOString().replace(/[:.]/g,'-').slice(0,19));if(!fs.existsSync(dir))fs.mkdirSync(dir,{recursive:true});fs.writeFileSync(path.join(dir,'canvas.json'),JSON.stringify({...(b.canvas||{}),savedAt:new Date().toISOString(),name:b.name},null,2));return jsonRes(res,{ok:true});}
   if(m==='GET'&&u==='/api/jobs/list'){mkJ();try{const jobs=fs.readdirSync(JOBS_DIR).filter(d=>fs.statSync(path.join(JOBS_DIR,d)).isDirectory()).map(d=>{try{const dir=path.join(JOBS_DIR,d),canvasFp=path.join(dir,'canvas.json'),manifestFp=path.join(dir,'manifest.json');if(fs.existsSync(canvasFp)){const meta=JSON.parse(fs.readFileSync(canvasFp,'utf8'));return{id:d,name:meta.name||d,savedAt:meta.savedAt,blocks:(meta.blocks||[]).length,tabs:1};}if(fs.existsSync(manifestFp)){const meta=JSON.parse(fs.readFileSync(manifestFp,'utf8'));return{id:d,name:d,savedAt:meta.savedAt||'',blocks:(meta.tabs||[]).reduce((s,t)=>s+(t.blocks||0),0),tabs:(meta.tabs||[]).length,activeTab:meta.activeTab};}return{id:d,name:d,savedAt:'',blocks:0,tabs:0};}catch(e){return{id:d,name:d,savedAt:'',blocks:0,tabs:0};}}).sort((a,b)=>String(b.savedAt||'').localeCompare(String(a.savedAt||'')));return jsonRes(res,{jobs});}catch(e){return jsonRes(res,{jobs:[]});}}
   if(m==='GET'&&u.startsWith('/api/jobs/')&&u.length>'/api/jobs/'.length){const id=u.replace('/api/jobs/',''),dir=path.join(JOBS_DIR,path.basename(id)),fp=path.join(dir,'canvas.json'),manifestFp=path.join(dir,'manifest.json');if(fs.existsSync(fp)){try{return jsonRes(res,JSON.parse(fs.readFileSync(fp,'utf8')));}catch(e){return jsonRes(res,{error:e.message},500);}}if(fs.existsSync(manifestFp)){try{const manifest=JSON.parse(fs.readFileSync(manifestFp,'utf8'));const active=(manifest.tabs||[]).find(t=>t.active)||(manifest.tabs||[])[0];if(!active)return jsonRes(res,{error:'empty autosave'},404);const canvas=JSON.parse(fs.readFileSync(path.join(dir,path.basename(active.file)),'utf8'));return jsonRes(res,{...canvas,manifest,tabs:manifest.tabs,name:active.label||id});}catch(e){return jsonRes(res,{error:e.message},500);}}return jsonRes(res,{error:'not found'},404);}
-  if(m==='GET'&&u==='/api/github/status'){try{return jsonRes(res,{ok:true,status:execSync('git -C "'+ROOT+'" status --porcelain 2>&1',{encoding:'utf8'}).trim()||'clean'});}catch(e){return jsonRes(res,{ok:false,error:e.message});}}
-  if(m==='POST'&&u==='/api/github/commit'){const b=await readBody(req);const msg=(b.message||'Update').replace(/"/g,"'");try{execSync('git -C "'+ROOT+'" add -A 2>&1',{encoding:'utf8'});const out=execSync('git -C "'+ROOT+'" commit -m "'+msg+'" 2>&1',{encoding:'utf8'});return jsonRes(res,{ok:true,output:out.trim()});}catch(e){return jsonRes(res,{ok:false,error:e.message});}}
-  if(m==='POST'&&u==='/api/github/push'){const b=await readBody(req);try{return jsonRes(res,{ok:true,output:execSync('git -C "'+ROOT+'" push '+(b.remote||'origin')+' '+(b.branch||'main')+' 2>&1',{encoding:'utf8'}).trim()});}catch(e){return jsonRes(res,{ok:false,error:e.message});}}
-  if(m==='POST'&&u==='/api/github/pull'){const b=await readBody(req);try{return jsonRes(res,{ok:true,output:execSync('git -C "'+ROOT+'" pull '+(b.remote||'origin')+' '+(b.branch||'main')+' 2>&1',{encoding:'utf8'}).trim()});}catch(e){return jsonRes(res,{ok:false,error:e.message});}}
-  if(m==='POST'&&u==='/api/github/init'){const b=await readBody(req);try{const cmds=['git -C "'+ROOT+'" init'];if(b.username)cmds.push('git -C "'+ROOT+'" config user.name "'+b.username.replace(/"/g,"'")+'"');if(b.email)cmds.push('git -C "'+ROOT+'" config user.email "'+b.email.replace(/"/g,"'")+'"');if(b.remote_url)cmds.push('git -C "'+ROOT+'" remote add origin "'+b.remote_url+'" 2>/dev/null||git -C "'+ROOT+'" remote set-url origin "'+b.remote_url+'"');const out=cmds.map(c=>{try{return execSync(c+' 2>&1',{encoding:'utf8'});}catch(e){return e.message;}}).join('\n');return jsonRes(res,{ok:true,output:out.trim()});}catch(e){return jsonRes(res,{ok:false,error:e.message});}}
+  if(m==='GET'&&u==='/api/github/status'){try{return jsonRes(res,{ok:true,status:git(['status','--porcelain']).trim()||'clean'});}catch(e){return jsonRes(res,{ok:false,error:e.message});}}
+  if(m==='POST'&&u==='/api/github/commit'){const b=await readBody(req);try{git(['add','-A']);return jsonRes(res,{ok:true,output:git(['commit','-m',String(b.message||'Update')]).trim()});}catch(e){return jsonRes(res,{ok:false,error:e.message});}}
+  if(m==='POST'&&u==='/api/github/push'){const b=await readBody(req);try{return jsonRes(res,{ok:true,output:git(['push',gitName(b.remote||'origin'),gitName(b.branch||'main')]).trim()});}catch(e){return jsonRes(res,{ok:false,error:e.message});}}
+  if(m==='POST'&&u==='/api/github/pull'){const b=await readBody(req);try{return jsonRes(res,{ok:true,output:git(['pull',gitName(b.remote||'origin'),gitName(b.branch||'main')]).trim()});}catch(e){return jsonRes(res,{ok:false,error:e.message});}}
+  if(m==='POST'&&u==='/api/github/init'){const b=await readBody(req);try{const url=b.remote_url?gitUrl(b.remote_url):null;const out=[git(['init'])];if(b.username)out.push(git(['config','user.name',String(b.username)]));if(b.email)out.push(git(['config','user.email',String(b.email)]));if(url){try{out.push(git(['remote','add','origin',url]));}catch(e){out.push(git(['remote','set-url','origin',url]));}}return jsonRes(res,{ok:true,output:out.join('\n').trim()});}catch(e){return jsonRes(res,{ok:false,error:e.message});}}
   if(m==='GET'&&u==='/api/github/load-canvas'){const fp=path.join(ROOT,'canvas.json');const fp2=path.join(ROOT,'canvas.sanskrit');if(fs.existsSync(fp)){try{return jsonRes(res,{canvas:JSON.parse(fs.readFileSync(fp,'utf8'))});}catch(e){}}if(fs.existsSync(fp2)){try{return jsonRes(res,{canvas:JSON.parse(fs.readFileSync(fp2,'utf8'))});}catch(e){}}return jsonRes(res,{canvas:null});}
   _baseH(req,res);
 });

@@ -16,18 +16,18 @@ const cOut = (id = 'report', label = 'Report') => ({ id, dir: 'out', dt: 'classi
 const BYPASS = [pb('bypass', 'Bypass', false), pb('code_override', 'Code override', false), pc('override_code', 'Custom .sq code', '')];
 
 export const EXTRA_DOMAIN_CATEGORIES = {
-  domain_molecular: { label: 'Applied - Molecular & Chemistry', color: '#059669', icon: 'MOL' },
-  domain_materials: { label: 'Applied - Materials & Energy', color: '#78716C', icon: 'MAT' },
-  domain_biomed: { label: 'Applied - Biomedical & Genomics', color: '#DB2777', icon: 'BIO' },
-  domain_finance: { label: 'Applied - Finance & Risk', color: '#065F46', icon: 'FIN' },
-  domain_optimization: { label: 'Applied - Optimization & Logistics', color: '#B45309', icon: 'OPT' },
-  domain_aerospace: { label: 'Applied - Aerospace & Simulation', color: '#475569', icon: 'AERO' },
-  domain_security: { label: 'Applied - Quantum Security', color: '#DC2626', icon: 'SEC' },
-  domain_qml: { label: 'Applied - Quantum ML & AI', color: '#6D28D9', icon: 'QML' },
-  domain_physics: { label: 'Applied - Physics & Quantum Matter', color: '#4338CA', icon: 'PHY' },
-  domain_climate: { label: 'Applied - Climate & Environment', color: '#166534', icon: 'CLM' },
-  domain_industrial: { label: 'Applied - Industrial Operations', color: '#7C2D12', icon: 'OPS' },
-  domain_networks: { label: 'Applied - Networks & Telecom', color: '#0369A1', icon: 'NET' },
+  domain_molecular: { label: 'Illustrative - Molecular & Chemistry', color: '#059669', icon: 'MOL' },
+  domain_materials: { label: 'Illustrative - Materials & Energy', color: '#78716C', icon: 'MAT' },
+  domain_biomed: { label: 'Illustrative - Biomedical & Genomics', color: '#DB2777', icon: 'BIO' },
+  domain_finance: { label: 'Illustrative - Finance & Risk', color: '#065F46', icon: 'FIN' },
+  domain_optimization: { label: 'Illustrative - Optimization & Logistics', color: '#B45309', icon: 'OPT' },
+  domain_aerospace: { label: 'Illustrative - Aerospace & Simulation', color: '#475569', icon: 'AERO' },
+  domain_security: { label: 'Illustrative - Quantum Security', color: '#DC2626', icon: 'SEC' },
+  domain_qml: { label: 'Illustrative - Quantum ML & AI', color: '#6D28D9', icon: 'QML' },
+  domain_physics: { label: 'Illustrative - Physics & Quantum Matter', color: '#4338CA', icon: 'PHY' },
+  domain_climate: { label: 'Illustrative - Climate & Environment', color: '#166534', icon: 'CLM' },
+  domain_industrial: { label: 'Illustrative - Industrial Operations', color: '#7C2D12', icon: 'OPS' },
+  domain_networks: { label: 'Illustrative - Networks & Telecom', color: '#0369A1', icon: 'NET' },
 };
 
 const DOMAIN_SPECS = [
@@ -157,11 +157,12 @@ function mkBlock(spec, index) {
   const id = `applied_${slugify(name)}`;
   return {
     id,
-    label: name,
+    label: `${name} (illustrative)`,
+    illustrative: true,
     cat,
     color: meta.color,
     icon: meta.icon,
-    info: `${info} Produces a ranked, table-shaped result that can feed charts, reports, exports, and downstream optimization blocks.`,
+    info: `ILLUSTRATIVE ONLY: the scores are made up from the inputs; no science is computed. Planned use: ${info}`,
     params: [
       ps('domain_id', 'Domain ID', cat),
       ps('problem_name', 'Problem', name),

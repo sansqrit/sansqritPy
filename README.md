@@ -13,6 +13,19 @@ The project is designed so beginners can build circuits visually while advanced 
 
 \---
 
+## Engine and safety (read first)
+
+**Engine.** Gate arithmetic is done by the [sansqrit Python package](https://github.com/sansqrit/sansqritpip) (2.0.0a46
+or newer), so the builder and the library give the same answers. Install it for the interpreter the builder finds
+(`PYTHON=/path/to/python` picks one). `SANSQRIT_BUILDER_ENGINE=js` uses the arithmetic built into the builder instead;
+it is never chosen on its own.
+
+**Safety.** The server can run git and reads files, so it answers only its own page: each run has a new token, other
+origins and host names are refused, and no request text reaches a shell. This protects against web pages, not against
+other programs running under your account. Run `npm test` after changes.
+
+**Illustrative blocks.** Blocks marked *(illustrative)* return made-up numbers and compute no science.
+
 ## Table of contents
 
 1. [What this project does](#what-this-project-does)

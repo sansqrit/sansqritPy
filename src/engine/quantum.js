@@ -42,6 +42,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { ENGINE, runInPython } from './python_engine.js';
 
 // ── Complex number helpers ─────────────────────────────────────────────────
 export const cx     = (re, im=0) => ({re, im});
@@ -278,6 +279,8 @@ export const PGATES = {
 class Shard {
   constructor(id, startQ, nQ) {
     this.id=id; this.startQ=startQ; this.nQ=nQ;
+    this.qubits = Array.from({length:nQ}, (_, i) => startQ + i);   // qubit held by each local bit
+    this._ops = [];                                              // gates waiting for the engine
     this.size = basisSize(nQ);
     this.amps = new Amps(this.size);
     this.gc   = 0;
@@ -295,6 +298,29 @@ class Shard {
    * bit lq is 0 or 1.  Set deduplication ensures each pair runs once.
    * O(nonzero) — identical performance to the old code for typical states.
    */
+  get amps() { if (this._ops.length) this._flush(); return this._amps; }
+  set amps(a) { this._amps = a; this._ops = []; }
+
+  /** Send the waiting gates to the Python engine and take its amplitudes. */
+  _flush() {
+    const amplitudes = [];
+    this._amps.each((idx, a) => amplitudes.push([idx, a.re, a.im]));
+    const answer = runInPython({ qubits: this.nQ, amplitudes, ops: this._ops });
+    const next = new Amps(this.size);
+    for (const [idx, re, im] of answer.amplitudes) next.set(idx, cx(re, im));
+    this.amps = next;
+  }
+
+  /** True when the gate was handed to the Python engine; false when the built-in arithmetic must do it. */
+  _queue(name, qubits, params=[]) {
+    if (ENGINE !== 'python') return false;
+    if (new Set(qubits).size !== qubits.length || !qubits.every(q => Number.isInteger(q) && q >= 0 && q < this.nQ))
+      throw new Error(`Bad qubits for ${name}: ${qubits}`);
+    this._ops.push([name, qubits, params]);
+    this.gc++;
+    return true;
+  }
+
   _apply1Q(lq, [[a,b],[c,d]]) {
     const stride = bitMask(lq);
     const pairs = new Set();
@@ -308,8 +334,8 @@ class Shard {
     if (++this.gc % 100 === 0) this.amps.renorm();
   }
 
-  gate(lq, name)        { if (!GATES[name])  throw new Error(`Unknown gate: ${name}`);  this._apply1Q(lq, GATES[name]); }
-  param(lq, name, ...p) { if (!PGATES[name]) throw new Error(`Unknown param gate: ${name}`); this._apply1Q(lq, PGATES[name](...p)); }
+  gate(lq, name)        { if (!GATES[name])  throw new Error(`Unknown gate: ${name}`);  if (!this._queue(name, [lq])) this._apply1Q(lq, GATES[name]); }
+  param(lq, name, ...p) { if (!PGATES[name]) throw new Error(`Unknown param gate: ${name}`); if (!this._queue(name, [lq], p)) this._apply1Q(lq, PGATES[name](...p)); }
 
   /**
    * CNOT — BUG FIXED.
@@ -320,6 +346,7 @@ class Shard {
    * for all non-zero amplitudes that have ctrl=1.
    */
   cnot(ctrl, tgt) {
+    if (this._queue('CNOT', [ctrl, tgt])) return;
     const cm=bitMask(ctrl), tm=bitMask(tgt);
     const pairs = new Set();
     this.amps.each((idx) => { if (idx & cm) pairs.add(idx & ~tm); });
@@ -331,6 +358,7 @@ class Shard {
   }
 
   cz(qa, qb) {
+    if (this._queue('CZ', [qa, qb])) return;
     const ma=bitMask(qa), mb=bitMask(qb);
     this.amps.each((idx,a) => { if ((idx&ma)&&(idx&mb)) this.amps.set(idx, cscale(a,-1)); });
     this.gc++;
@@ -344,6 +372,7 @@ class Shard {
    * Fix: collect canonical i0=(qa=1,qb=0) from BOTH orientations.
    */
   swap(qa, qb) {
+    if (this._queue('SWAP', [qa, qb])) return;
     const ma=bitMask(qa), mb=bitMask(qb);
     const pairs = new Set();
     this.amps.each((idx) => {
@@ -363,6 +392,7 @@ class Shard {
    * Fix: collect canonical i0=(c1=1,c2=1,t=0) from both t-states.
    */
   toffoli(c1, c2, t) {
+    if (this._queue('Toffoli', [c1, c2, t])) return;
     const m1=bitMask(c1), m2=bitMask(c2), mt=bitMask(t);
     const pairs = new Set();
     this.amps.each((idx) => { if ((idx&m1)&&(idx&m2)) pairs.add(idx&~mt); });
@@ -377,7 +407,15 @@ class Shard {
    * Apply -1 phase to |111…1⟩ only — used in Grover oracle and diffusion.
    * ctrlBits = array of ALL local qubit indices that must be |1⟩.
    */
+  cphase(a, b, theta) {
+    if (this._queue('CP', [a, b], [theta])) return;
+    const ph = cphase(theta), ma=bitMask(a), mb=bitMask(b);
+    this.amps.each((idx,v) => { if ((idx&ma)&&(idx&mb)) this.amps.set(idx, cmul(v,ph)); });
+    this.gc++;
+  }
+
   nControlledZ(ctrlBits) {
+    if (this._queue('MCZ', ctrlBits)) return;
     const allMask = ctrlBits.reduce((acc,q) => acc|bitMask(q), 0);
     this.amps.each((idx,a) => {
       if ((idx & allMask) === allMask) this.amps.set(idx, cscale(a,-1));
@@ -423,14 +461,19 @@ export class QuantumRegister {
 
   /** Resolve global qubit index → {shard, shardIndex, localQubit} */
   _res(q) {
-    if (q<0 || q>=this.nQ) throw new Error(`Qubit ${q} out of range [0,${this.nQ-1}]`);
-    let cumQ = 0;
     for (let si=0; si<this.shards.length; si++) {
-      if (q < cumQ + this.shards[si].nQ)
-        return { s:this.shards[si], si, lq: q - cumQ };
-      cumQ += this.shards[si].nQ;
+      const lq = this.shards[si].qubits.indexOf(q);
+      if (lq >= 0) return { s:this.shards[si], si, lq };
     }
-    throw new Error(`Qubit ${q} not found — bug in _res`);
+    throw new Error(`Qubit ${q} out of range [0,${this.nQ-1}]`);
+  }
+
+  /** Bit strings concatenated shard by shard, put back in qubit order. */
+  _globalString(joined) {
+    const out = new Array(this.nQ);
+    let at = 0;
+    for (const sh of this.shards) for (const q of sh.qubits) out[q] = joined[at++];
+    return out.join('');
   }
 
   _log(m) { this.log.push({t:new Date().toISOString().slice(11,23), m}); }
@@ -457,6 +500,7 @@ export class QuantumRegister {
     }
     const combined = new Shard(-1, sA.startQ, nA + nB);
     combined.size = basisSize(nA + nB);
+    combined.qubits = [...sA.qubits, ...sB.qubits];
     combined.amps = new Amps(combined.size);
 
     sA.amps.each((idxA, ampA) => {
@@ -608,19 +652,10 @@ export class QuantumRegister {
   /** CP — controlled phase.  Applies e^(iθ) to |11⟩ only. */
   CP(c,t,theta) {
     const {ra,rb} = this._ensureSameShard(c,t);
-    const ph = cphase(theta);
-    const mc=bitMask(ra.lq), mt=bitMask(rb.lq);
-    ra.s.amps.each((idx,a) => {
-      if ((idx&mc)&&(idx&mt)) ra.s.amps.set(idx, cmul(a,ph));
-    });
+    ra.s.cphase(ra.lq, rb.lq, theta);
     this._log(`CP[${c},${t},${theta.toFixed(4)}]`);
   }
 
-  /**
-   * CRz — Controlled-Rz.
-   * Decomposition: Rz(θ/2) · CNOT · Rz(−θ/2) · CNOT.
-   * Applies Rz(θ) to target when ctrl=|1⟩, identity when ctrl=|0⟩.
-   */
   CRz(c,t,theta) {
     this.Rz(t, theta/2);
     this.CNOT(c,t);
@@ -705,7 +740,7 @@ export class QuantumRegister {
     }
     const shardSamplers = this.shards.map(sh => this._shardEntries(sh));
     for (let i=0; i<shots; i++) {
-      const k = shardSamplers.map(entries => this._sampleShardEntries(entries)).join('');
+      const k = this._globalString(shardSamplers.map(entries => this._sampleShardEntries(entries)).join(''));
       hist[k]=(hist[k]||0)+1;
     }
     this._log(`MEASURE_ALL shots=${shots}`);
@@ -721,11 +756,9 @@ export class QuantumRegister {
   probability(state) {
     const bits = String(state || '').padEnd(this.nQ, '0').slice(0, this.nQ);
     let p = 1;
-    let offset = 0;
     for (const sh of this.shards) {
-      const local = bits.slice(offset, offset + sh.nQ);
+      const local = sh.qubits.map(q => bits[q]).join('');
       p *= cnorm2(sh.amps.get(idxFromLocalState(local)));
-      offset += sh.nQ;
       if (p === 0) break;
     }
     return p;
@@ -755,6 +788,7 @@ export class QuantumRegister {
       if (Number.isFinite(hardLimit)) shardEntries = shardEntries.slice(0, hardLimit);
       compactEntries = this._combineStateEntries(compactEntries, shardEntries, hardLimit);
     }
+    compactEntries.forEach(e => { if (e.state) e.state = this._globalString(e.state); });
     compactEntries.truncated = Number.isFinite(hardLimit) && estimatedStates > hardLimit;
     compactEntries.estimatedStates = estimatedStates;
     compactEntries.limit = Number.isFinite(hardLimit) ? hardLimit : compactEntries.length;
@@ -820,7 +854,7 @@ export class QuantumRegister {
     }
     let total = 1;
     for (const shard of rotated.shards) {
-      const local = paulis.slice(shard.startQ, shard.startQ + shard.nQ);
+      const local = shard.qubits.map(q => paulis[q]).join('');
       let shardEv = 0;
       shard.amps.each((idx, a) => {
         let sign = 1;
@@ -881,6 +915,7 @@ export class QuantumRegister {
     c.shards = this.shards.map(s => {
       const ns = new Shard(s.id, s.startQ, s.nQ);
       ns.amps = s.amps.clone();
+      ns.qubits = s.qubits.slice();
       ns.gc = s.gc;
       return ns;
     });
